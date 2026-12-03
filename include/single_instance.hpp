@@ -12,6 +12,9 @@ bool consumeWakeSignal(void* handle);
 // Espera hasta timeoutMs milisegundos a que otra instancia pida abrir el editor.
 bool waitForWakeSignal(void* handle, unsigned int timeoutMs);
 
+// Dispara manualmente el evento de reactivación (por ej. desde el System Tray).
+void signalWake(void* handle);
+
 // Muestra y trae al frente una ventana Win32 (HWND opaco desde GetWindowHandle()).
 void bringWindowToFront(void* nativeHwnd);
 

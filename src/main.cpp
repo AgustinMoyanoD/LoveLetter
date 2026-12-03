@@ -1,4 +1,6 @@
+#include <atomic>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include "editor.hpp"
@@ -11,6 +13,8 @@
 #include "pairing_view.hpp"
 #include "profile_storage.hpp"
 #include "single_instance.hpp"
+#include "tray_icon.hpp"
+#include "ws_transport.hpp"
 
 int main() {
     void* instanceHandle = single_instance::acquire();
@@ -19,6 +23,8 @@ int main() {
     }
 
     const std::string localId = profile_storage::loadOrCreateMailboxId();
+    const std::string serverUrl = profile_storage::loadServerUrl();
+
     Mailbox mailbox("Usuario", localId);
     P2PSession session(localId);
 
@@ -34,23 +40,67 @@ int main() {
 
     session.beginPairing(chosenCode);
 
-    LanTransport transport(session);
-    transport.start([&mailbox](const Envelope& env) {
+    const bool useWebSocket = !serverUrl.empty();
+    LanTransport lanTransport(session);
+    WsTransport wsTransport(session);
+
+    auto onEnvelopeReceived = [&mailbox](const Envelope& env) {
         mailbox.receive(env);
+    };
+
+    if (useWebSocket) {
+        wsTransport.start(serverUrl, onEnvelopeReceived);
+    } else {
+        lanTransport.start(onEnvelopeReceived);
+    }
+
+    auto isTransportConnected = [&]() {
+        return useWebSocket ? wsTransport.isConnected() : lanTransport.isConnected();
+    };
+    auto sendViaTransport = [&](const Envelope& env) {
+        return useWebSocket ? wsTransport.sendEnvelope(env) : lanTransport.sendEnvelope(env);
+    };
+
+    std::atomic<bool> exitRequested{false};
+    TrayIcon tray;
+
+    auto updateTrayStatus = [&](SessionState st) {
+        if (st == SessionState::Connected) {
+            tray.setStatusText("Conectado (" + chosenCode + ")");
+        } else if (st == SessionState::Connecting) {
+            tray.setStatusText("Conectando (" + chosenCode + ")...");
+        } else {
+            tray.setStatusText("Esperando par (" + chosenCode + ")...");
+        }
+    };
+
+    session.setOnStateChangedCallback([&](SessionState st) {
+        updateTrayStatus(st);
     });
+
+    tray.start(
+        [instanceHandle]() {
+            single_instance::signalWake(instanceHandle);
+        },
+        [&exitRequested, instanceHandle]() {
+            exitRequested.store(true);
+            single_instance::signalWake(instanceHandle);
+        }
+    );
+    updateTrayStatus(session.getState());
 
     std::mutex outboxMutex;
     std::vector<Envelope> outbox;
 
     auto flushOutbox = [&]() {
-        if (!transport.isConnected()) {
+        if (!isTransportConnected()) {
             return;
         }
         std::lock_guard<std::mutex> lock(outboxMutex);
         for (auto it = outbox.begin(); it != outbox.end();) {
             Envelope outgoing = *it;
             outgoing.setRecipientId(session.getPeerMailboxId());
-            if (transport.sendEnvelope(outgoing)) {
+            if (sendViaTransport(outgoing)) {
                 it = outbox.erase(it);
             } else {
                 ++it;
@@ -58,17 +108,15 @@ int main() {
         }
     };
 
-    bool running = true;
-    bool openEditorNow = true;
+    bool openEditorNow = false;
 
-    while (running) {
+    while (!exitRequested.load()) {
         flushOutbox();
 
         if (openEditorNow) {
             single_instance::consumeWakeSignal(instanceHandle);
             openEditorNow = false;
 
-            bool sentLetter = false;
             {
                 Editor editor;
                 EditorView editorView(editor);
@@ -83,11 +131,10 @@ int main() {
                     editorView.hide();
                 });
                 editor.setOnSendCallback([&](const Envelope& env) {
-                    sentLetter = true;
-                    if (transport.isConnected()) {
+                    if (isTransportConnected()) {
                         Envelope outgoing = env;
                         outgoing.setRecipientId(session.getPeerMailboxId());
-                        if (!transport.sendEnvelope(outgoing)) {
+                        if (!sendViaTransport(outgoing)) {
                             std::lock_guard<std::mutex> lock(outboxMutex);
                             outbox.push_back(env);
                         }
@@ -102,18 +149,13 @@ int main() {
             }
 
             flushOutbox();
-
-            if (!sentLetter && !mailbox.hasPending()) {
-                std::lock_guard<std::mutex> lock(outboxMutex);
-                if (outbox.empty()) {
-                    running = false;
-                }
-            }
             continue;
         }
 
         if (single_instance::consumeWakeSignal(instanceHandle)) {
-            openEditorNow = true;
+            if (!exitRequested.load()) {
+                openEditorNow = true;
+            }
             continue;
         }
 
@@ -123,8 +165,11 @@ int main() {
             bool wakeRequested = false;
             {
                 MailboxView mailboxView(mailbox);
-                opened = mailboxView.runAndSelectNext(selectedEnvelope, [instanceHandle, &wakeRequested, &flushOutbox]() {
+                opened = mailboxView.runAndSelectNext(selectedEnvelope, [&]() {
                     flushOutbox();
+                    if (exitRequested.load()) {
+                        return true;
+                    }
                     if (single_instance::consumeWakeSignal(instanceHandle)) {
                         wakeRequested = true;
                         return true;
@@ -133,22 +178,35 @@ int main() {
                 });
             }
 
+            if (exitRequested.load()) {
+                break;
+            }
+
             if (opened) {
                 LetterReaderView readerView(selectedEnvelope);
                 readerView.run();
             } else if (wakeRequested) {
                 openEditorNow = true;
             } else if (single_instance::waitForWakeSignal(instanceHandle, 120)) {
-                openEditorNow = true;
+                if (!exitRequested.load()) {
+                    openEditorNow = true;
+                }
             }
         } else {
             if (single_instance::waitForWakeSignal(instanceHandle, 120)) {
-                openEditorNow = true;
+                if (!exitRequested.load()) {
+                    openEditorNow = true;
+                }
             }
         }
     }
 
-    transport.stop();
+    tray.stop();
+    if (useWebSocket) {
+        wsTransport.stop();
+    } else {
+        lanTransport.stop();
+    }
     single_instance::release(instanceHandle);
     return 0;
 }

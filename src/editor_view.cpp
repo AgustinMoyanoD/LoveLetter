@@ -1,4 +1,5 @@
 #include "editor_view.hpp"
+#include "embedded_assets.hpp"
 #include "single_instance.hpp"
 
 #include <algorithm>
@@ -293,6 +294,17 @@ void EditorView::loadResources() {
                 hasBasePaperImage = true;
                 break;
             }
+        }
+    }
+
+    if (!hasBasePaperImage) {
+        Image img = LoadImageFromMemory(".png", embedded_assets::kLetterBgPng, embedded_assets::kLetterBgPngSize);
+        if (img.data != nullptr) {
+            ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+            ImageCrop(&img, Rectangle{14.0f, 5.0f, 84.0f, 96.0f});
+            ImageResize(&img, WINDOW_WIDTH, WINDOW_HEIGHT);
+            basePaperImage = img;
+            hasBasePaperImage = true;
         }
     }
 

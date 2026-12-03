@@ -53,7 +53,7 @@ bool readFileAscii(const std::wstring& path, std::string& outContent) {
     if (hFile == INVALID_HANDLE_VALUE) {
         return false;
     }
-    char buffer[256]{};
+    char buffer[1024]{};
     DWORD bytesRead = 0;
     const BOOL ok = ReadFile(hFile, buffer, sizeof(buffer) - 1, &bytesRead, nullptr);
     CloseHandle(hFile);
@@ -122,6 +122,23 @@ std::string generateSessionCode() {
         code[static_cast<size_t>(i)] = static_cast<char>('A' + dist(gen));
     }
     return code;
+}
+
+std::string loadServerUrl() {
+    const std::wstring filePath = getAppDataFolder() + L"\\LoveLetter\\profile.cfg";
+    std::string content;
+    if (!readFileAscii(filePath, content)) {
+        return {};
+    }
+    const std::string prefix = "server_url=";
+    const size_t pos = content.find(prefix);
+    if (pos == std::string::npos) {
+        return {};
+    }
+    const size_t valStart = pos + prefix.size();
+    const size_t lineEnd = content.find('\n', valStart);
+    const size_t len = (lineEnd == std::string::npos) ? std::string::npos : (lineEnd - valStart);
+    return trimAscii(content.substr(valStart, len));
 }
 
 } // namespace profile_storage

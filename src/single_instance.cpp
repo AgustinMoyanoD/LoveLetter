@@ -74,6 +74,16 @@ bool waitForWakeSignal(void* handle, unsigned int timeoutMs) {
     return WaitForSingleObject(state->hWakeEvent, static_cast<DWORD>(timeoutMs)) == WAIT_OBJECT_0;
 }
 
+void signalWake(void* handle) {
+    if (!handle) {
+        return;
+    }
+    auto* state = static_cast<InstanceState*>(handle);
+    if (state->hWakeEvent) {
+        SetEvent(state->hWakeEvent);
+    }
+}
+
 void bringWindowToFront(void* nativeHwnd) {
     if (!nativeHwnd) {
         return;
